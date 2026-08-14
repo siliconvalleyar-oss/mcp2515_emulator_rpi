@@ -79,7 +79,7 @@ Al arrancar aparece un menú interactivo:
  [3] Perfil de conducción     [4] Configurar parámetros
  [5] Estado del vehículo      [6] Consola ELM327 / OBD2
  [7] Información del sistema  [8] Autotest de comunicación
- [0] Salir
+ [9] Monitor en vivo (ECU)    [0] Salir
 ```
 
 - **1 / 2:** inicia (motor encendido, datos dinámicos) o detiene (motor
@@ -110,6 +110,11 @@ OK
 - **8:** autotest de comunicación: pausa el tráfico CAN y ejecuta las mismas
   pruebas de la sección 9 (SPI, loopback y bus de dos módulos) dentro del
   emulador. Al terminar reinicializa el MCP2515 y reanuda el tráfico.
+- **9:** monitor en vivo de la ECU en pantalla completa estilo CLI: el marco
+  (textos fijos) se dibuja una vez y solo se reescriben los valores que
+  cambian (~250 ms), sin parpadear, usando códigos de escape ANSI (no
+  requiere librería externa). Termina con `q` y vuelve al menú. Útil para
+  ver la dinámica de los perfiles sin escáner.
 
 ---
 

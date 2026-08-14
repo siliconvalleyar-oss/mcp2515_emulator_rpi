@@ -13,6 +13,10 @@
 #include <string>
 #include <thread>
 
+#include <sys/select.h>
+#include <termios.h>
+#include <unistd.h>
+
 #ifndef APP_VERSION
 #define APP_VERSION "1.0.0"
 #endif
@@ -90,7 +94,7 @@ static void printMenu() {
     console.println(" [3] Perfil de conducción     [4] Configurar parámetros");
     console.println(" [5] Estado del vehículo      [6] Consola ELM327 / OBD2");
     console.println(" [7] Información del sistema  [8] Autotest de comunicación");
-    console.println(" [0] Salir");
+    console.println(" [9] Monitor en vivo (ECU)    [0] Salir");
     console.print("Opción: ");
 }
 
@@ -196,6 +200,82 @@ static void handleParamMenu() {
             console.println(" OK: " + p.nombre + " en modo automático (AUTO)");
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+//  Monitor en vivo: redibuja el estado de la ECU en pantalla estilo CLI.
+//  El marco (textos fijos) se dibuja una vez y solo se reescriben los
+//  valores que cambian, usando códigos de escape ANSI (no requiere librería
+//  externa). Termina con 'q' (o Ctrl+C).
+// ---------------------------------------------------------------------------
+static void monitorView() {
+    // --- Configurar la terminal en modo crudo (leer teclas sin Enter) ---
+    struct termios oldt, raw;
+    bool rawOk = (tcgetattr(STDIN_FILENO, &oldt) == 0);
+    if (rawOk) {
+        raw = oldt;
+        raw.c_lflag &= ~(ICANON | ECHO);
+        raw.c_cc[VMIN] = 0;
+        raw.c_cc[VTIME] = 0;   // no bloquear en read()
+        tcsetattr(STDIN_FILENO, TCSANOW, &raw);
+    }
+
+    // Ocultar cursor y limpiar pantalla una sola vez.
+    console.print("\033[?25l\033[2J\033[H");
+
+    const int nParams = static_cast<int>(veh.params().size());
+    bool quit = false;
+    while (!g_stop && !quit) {
+        // Mover el cursor al origen y redibujar solo el bloque de estado.
+        // Los textos fijos se reescriben idénticos (sin parpadeo en terminales
+        // ANSI) y los valores cambian en su misma posición.
+        std::ostringstream os;
+        os << "\033[H";
+        os << "===========================================================\n";
+        os << " MONITOR EN VIVO DE LA ECU   (v" << APP_VERSION << ")\n";
+        os << "===========================================================\n";
+        {
+            std::lock_guard<std::mutex> lk(veh.mtx);
+            os << " Motor: "
+               << (veh.engineOn() ? "ENCENDIDO" : "APAGADO")
+               << "   Perfil: " << sim.profileName()
+               << (sim.running() ? "" : " (simulación detenida)") << "\n";
+            for (const auto& p : veh.params()) {
+                const double v = veh.value(p.key);
+                const bool a = veh.isAuto(p.key);
+                os << " " << p.nombre << ": ";
+                if (p.key == "marcha")
+                    os << std::setw(10) << static_cast<int>(v);
+                else
+                    os << std::fixed << std::setprecision(1)
+                       << std::setw(10) << v;
+                os << " " << p.unidad
+                   << "  [" << (a ? "AUTO" : "FIJO") << "]\n";
+            }
+        }
+        os << "===========================================================\n";
+        os << " Pulse 'q' para volver al menú    (los valores se actualizan\n";
+        os << " en vivo cada ~250 ms, sin parpadear)\n";
+        console.print(os.str());
+
+        // Esperar entrada con timeout para redibujar periódicamente.
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(STDIN_FILENO, &rfds);
+        struct timeval tv;
+        tv.tv_sec = 0;
+        tv.tv_usec = 250000;   // 250 ms
+        if (select(STDIN_FILENO + 1, &rfds, nullptr, nullptr, &tv) > 0) {
+            char c = 0;
+            if (read(STDIN_FILENO, &c, 1) == 1 && (c == 'q' || c == 'Q'))
+                quit = true;
+        }
+    }
+
+    // Restaurar terminal y limpiar para volver al menú.
+    if (rawOk) tcsetattr(STDIN_FILENO, TCSANOW, &oldt);
+    console.print("\033[?25h\033[2J\033[H");
+    console.println("Monitor en vivo finalizado.");
 }
 
 static void handleElmMenu() {
@@ -306,6 +386,7 @@ int main() {
             case 6: handleElmMenu();      break;
             case 7: printInfo();          break;
             case 8: handleAutotest();     break;
+            case 9: monitorView();        break;
             case 0: g_stop = true;        break;
             default: console.println(" Opción inválida (0-8).");
         }
