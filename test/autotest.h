@@ -14,7 +14,28 @@
 //                        inicializa ni se cierra al terminar.
 // ============================================================================
 
-// Verifica el enlace SPI: reset, registros, BIT MODIFY y pin INT.
+// GPIO conectado a CLKOUT (pin 3 del MCP2515) para medir el cristal del
+// módulo. OPCIONAL: haga un puente CLKOUT -> este GPIO. Si el módulo
+// trabaja a 5 V, use un divisor resistivo (p. ej. 1 kOhm en serie + 2 kOhm
+// a GND) o un level shifter: NUNCA aplique 5 V a un GPIO de la Pi.
+// Sin el puente, la detección de cristal se omite con un aviso.
+#ifndef AUTOTEST_CLKOUT_GPIO
+#define AUTOTEST_CLKOUT_GPIO 26
+#endif
+
+// Mide la frecuencia de CLKOUT (Fosc/8, CLKPRE=11) en AUTOTEST_CLKOUT_GPIO
+// durante ~200 ms. Requiere bcm2835 inicializado y el MCP2515 respondiendo
+// por SPI. Devuelve Hz (0 si no hay señal en el pin).
+double measureClkoutFreq();
+
+// Traduce la frecuencia de CLKOUT medida al cristal del módulo:
+//   0        -> no detectado (sin señal / CLKOUT no conectado / chip muerto)
+//   8000000  -> cristal de 8 MHz
+//   16000000 -> cristal de 16 MHz
+uint32_t detectCrystalHz(double clkoutHz);
+
+// Verifica el enlace SPI: reset, registros, BIT MODIFY, pin INT y
+// detección del cristal (8 vs 16 MHz).
 bool autotestSpi(bool ownsBcm2835);
 
 // Verifica TX/RX en modo loopback interno sobre una instancia ya inicializada.

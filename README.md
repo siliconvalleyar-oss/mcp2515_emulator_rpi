@@ -38,8 +38,10 @@ pines 6 y 14 del conector OBD2, o a un segundo nodo CAN para probar).
 > **Cristal del módulo:** los registros de bit timing dependen de la
 > frecuencia del cristal del módulo (8 MHz o 16 MHz). Por defecto el código
 > asume **16 MHz** (`MCP2515_OSC_HZ` en `include/mcp2515.h`). Si su módulo usa
-> **8 MHz**, cambie esa constante a `8000000UL`; el driver ya incluye la tabla
-> para 8 y 16 MHz a 500 kbps (y otras velocidades).
+> **8 MHz**, compile con `make MCP2515_OSC_HZ=8000000` (o cambie la constante
+> a `8000000UL`); el driver ya incluye la tabla para 8 y 16 MHz a 500 kbps
+> (y otras velocidades). La detección automática del cristal está en la
+> sección 9.
 
 > **Pull-up de INT (Pi 4):** `bcm2835_gpio_set_pud()` funciona de forma fiable
 > en Pi 1-3; en Pi 4 puede no aplicar el pull-up. Si el INT flota, el emulador
@@ -132,8 +134,9 @@ OK
 ## 6. Modos y PIDs OBD2 soportados
 
 **Modos:** `01` (datos actuales), `02` (freeze frame, simplificado), `03`
-(sin DTCs), `04` (borrar DTCs), `07` y `0A` (sin DTCs), `09` (VIN, calibración,
-nombre de ECU — con ISO-TP multi-frame).
+(sin DTCs), `04` (borrar DTCs), `07` y `0A` (sin DTCs), `08` (control de
+sistemas: negativa), `09` (VIN, calibración, nombre de ECU — con ISO-TP
+multi-frame).
 
 **Modo 01 (y 02):**
 
@@ -144,16 +147,19 @@ nombre de ECU — con ISO-TP multi-frame).
 | 03 | Sistema de combustible | lazo cerrado/abierto |
 | 04 | Carga calculada | A = %×255/100 |
 | 05 | Temp. refrigerante | A = °C + 40 |
+| 06 | Fuel trim corto (STFT1) | A = 128 + %×128/100 |
+| 07 | Fuel trim largo (LTFT1) | A = 128 + %×128/100 |
 | 0B | Presión MAP | A = kPa |
 | 0C | RPM | A = (RPM/4) en 2 bytes |
 | 0D | Velocidad | A = km/h |
-| 0F | Temp. de admisión | A = °C + 40 |
+| 0F | Temp. de admisión (IAT) | A = °C + 40 |
 | 10 | Flujo MAF | A = g/s × 100 (2 bytes) |
 | 11 | Posición mariposa | A = %×255/100 |
 | 13 | Sonda O2 (B1S1) | A = V×200 |
 | 1C | Norma OBD | 0x06 (ISO 15765-4 CAN) |
 | 1F | Tiempo motor encendido | 2 bytes (s) |
 | 21 | Distancia recorrida | 4 bytes (km) |
+| 2E | Purga EVAP (solenoide) | A = %×255/100 |
 | 2F | Nivel de combustible | A = %×255/100 |
 | 31 | Dist. desde borrado DTC | 4 bytes (km) |
 | 42 | Voltaje de batería | A = V/0.8 |
@@ -243,6 +249,7 @@ sudo ./scripts/run_tests.sh --bus      # solo prueba de bus (2 módulos)
 | CNF1/2/3 y RXB0CTRL | Registros de configuración escribibles (modo config) |
 | Pin INT (GPIO25) | Nivel alto en reposo (sin interrupciones pendientes) |
 | Contadores de error tras reset | TEC/REC/EFLG deben ser 0 (sin errores) |
+| Detección de cristal (8 vs 16 MHz) | Mide CLKOUT (pin 3 → GPIO26) y determina el cristal del módulo; avisa si no coincide con `MCP2515_OSC_HZ` (informativo, ver abajo) |
 | Velocidad real del bus SPI | Throughput medido: kB/s, Mbps efectivos y µs/transacción (informativo; <1 Mbps efectivo sugiere problemas de cableado) |
 
 **`obj/test_loopback` — TX/RX del controlador:**
@@ -253,6 +260,36 @@ sudo ./scripts/run_tests.sh --bus      # solo prueba de bus (2 módulos)
 | TX trama 0x123 (8 bytes) | La trama se transmite y se recibe en los buffers RX |
 | INT (GPIO25) se activa | La interrupción por recepción llega al GPIO25 |
 | Trama recibida idéntica | ID, DLC y datos coinciden (0x123 + 8 bytes y 0x7DF + 2 bytes estilo OBD2) |
+
+### Detección del cristal del módulo (8 vs 16 MHz)
+
+El cristal del MCP2515 determina el bitrate CAN (los registros CNF1/2/3 se
+calculan para el oscilador asumido). Si el módulo tiene cristal de 8 MHz
+pero el código compila con 16 MHz (`MCP2515_OSC_HZ` en `include/mcp2515.h`),
+el bus queda a **250 kbps en vez de 500 kbps** y la comunicación con la ECU
+falla. El test SPI lo detecta automáticamente:
+
+- **Cómo funciona:** el pin **CLKOUT (pin 3)** del MCP2515 emite `Fosc/8`
+  (prescaler por defecto, `CLKPRE=11`): **16 MHz → 2 MHz**, **8 MHz → 1 MHz**.
+  El test mide la frecuencia con un bucle de polling durante ~200 ms y
+  clasifica el resultado.
+- **Cableado (opcional, 1 puente):** `CLKOUT` (pin 3 del MCP2515) → **GPIO26**
+  (constante `AUTOTEST_CLKOUT_GPIO` en `test/autotest.h`).
+  > ⚠️ **Niveles:** en los módulos CAN-BUS el MCP2515 trabaja a 5 V, y
+  > `CLKOUT` conmuta entre 0 y 5 V. **No aplique 5 V directos a un GPIO de
+  > la Pi** (no toleran 5 V): use un divisor resistivo (p. ej. 1 kΩ en serie
+  > con el GPIO y 2 kΩ a GND → ≈3,3 V) o un level shifter. En módulos a
+  > 3,3 V se puede conectar directo.
+- **Interpretación:** `CLKOUT ≈ 2 MHz` → cristal **16 MHz**; `≈ 1 MHz` →
+  cristal **8 MHz**; `CLKOUT no detectado (0 Hz)` → el puente no está, o el
+  chip no arranca el oscilador (alimentación/cristal defectuoso/escrituras
+  que no persisten).
+- **Si el cristal medido no coincide con `MCP2515_OSC_HZ`:** el test lo
+  avisa en pantalla con la instrucción de corregir el valor en
+  `include/mcp2515.h` y recompilar. Para compilar para el cristal detectado:
+  `make MCP2515_OSC_HZ=8000000` (o `16000000`). La detección es informativa:
+  no hace fallar la prueba, pero es la causa típica de "SPI OK pero el bus
+  CAN no comunica".
 
 ### Interpretación de fallos
 

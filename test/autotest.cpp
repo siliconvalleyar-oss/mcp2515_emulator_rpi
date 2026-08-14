@@ -93,6 +93,7 @@ void loopTxRx(int& fails, MCP2515& can, uint16_t id, uint8_t dlc,
 // ---------------------------------------------------------------------------
 enum {
     REG_CANSTAT  = 0x0E,
+    REG_CANCTRL  = 0x0F,
     REG_TEC      = 0x1C,
     REG_REC      = 0x1D,
     REG_EFLG     = 0x2D,
@@ -176,6 +177,63 @@ void reportCanErrors(MCP2515& can, const char* nodeName) {
 } // namespace
 
 // ---------------------------------------------------------------------------
+//  Detección del cristal del módulo (8 vs 16 MHz) vía CLKOUT
+//
+//  CLKOUT (pin 3 del MCP2515) emite Fosc dividido por un prescaler
+//  configurable en CANCTRL (bits 1:0 CLKPRE: 00=/1, 01=/2, 10=/4, 11=/8;
+//  bit 2 CLKEN habilita la salida). Tras el reset el chip queda con
+//  CLKEN=1 y CLKPRE=11 (Fosc/8), por lo que:
+//     cristal 16 MHz -> CLKOUT = 2 MHz
+//     cristal  8 MHz -> CLKOUT = 1 MHz
+//  Ambas frecuencias son fáciles de medir por polling en un GPIO sin
+//  riesgo de aliasing. La detección es informativa: no hace fallar la
+//  prueba, pero avisa si el cristal medido no coincide con el valor con
+//  el que se compiló el driver (MCP2515_OSC_HZ), que es justo el fallo
+//  que deja el bus CAN a la mitad del bitrate.
+// ---------------------------------------------------------------------------
+double measureClkoutFreq() {
+    // GPIO como entrada, sin pull (CLKOUT es una salida del MCP2515).
+    // PUD_DOWN: si el pin no está cableado, lee 0 estable -> "no detectado".
+    bcm2835_gpio_fsel(AUTOTEST_CLKOUT_GPIO, BCM2835_GPIO_FSEL_INPT);
+    bcm2835_gpio_set_pud(AUTOTEST_CLKOUT_GPIO, BCM2835_GPIO_PUD_DOWN);
+
+    // Asegurar CLKEN=1, CLKPRE=11 (Fosc/8). Es el valor de reset, pero lo
+    // fijamos explícitamente por si un uso anterior lo dejó distinto.
+    // Máscara 0x07 = bits 2:0 (CLKEN + CLKPRE); valor 0x07 = 11,1.
+    bitMod(REG_CANCTRL, 0x07, 0x07);
+    bcm2835_delay(10);   // estabilización del oscilador / salida
+
+    const auto t0 = std::chrono::steady_clock::now();
+    unsigned long transitions = 0;
+    int prev = bcm2835_gpio_lev(AUTOTEST_CLKOUT_GPIO);
+    double elapsed = 0.0;
+    while (elapsed < 0.20) {        // ventana de medición de ~200 ms
+        for (int i = 0; i < 256; ++i) {
+            const int cur = bcm2835_gpio_lev(AUTOTEST_CLKOUT_GPIO);
+            if (cur != prev) {
+                ++transitions;
+                prev = cur;
+            }
+        }
+        elapsed = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - t0).count();
+    }
+
+    // Cada ciclo completo = 2 transiciones -> f = transiciones / (2 * t).
+    return elapsed > 0.0
+               ? static_cast<double>(transitions) / (2.0 * elapsed)
+               : 0.0;
+}
+
+uint32_t detectCrystalHz(double clkoutHz) {
+    // CLKOUT = Fosc/8 (CLKPRE=11) -> Fosc estimado = 8 * CLKOUT.
+    const double est = 8.0 * clkoutHz;
+    if (est < 3.0e6)                // sin señal (no cableado / chip muerto)
+        return 0;
+    return est < 12.0e6 ? 8000000UL : 16000000UL;
+}
+
+// ---------------------------------------------------------------------------
 //  autotestSpi
 // ---------------------------------------------------------------------------
 bool autotestSpi(bool ownsBcm2835) {
@@ -238,6 +296,40 @@ bool autotestSpi(bool ownsBcm2835) {
                   tec0, rec0, eflg0);
     result(fails, "Contadores de error tras reset (TEC/REC/EFLG)",
            tec0 == 0 && rec0 == 0 && eflg0 == 0, eflgExtra);
+
+    // 1b) Detección del cristal (8 vs 16 MHz). Informativo: mide CLKOUT
+    //     (pin 3) en AUTOTEST_CLKOUT_GPIO y avisa si no coincide con
+    //     MCP2515_OSC_HZ (include/mcp2515.h).
+    {
+        const double f = measureClkoutFreq();
+        const uint32_t xtal = detectCrystalHz(f);
+        if (xtal == 0) {
+            std::printf(" [--] %-42s %s\n", "Cristal: CLKOUT no detectado",
+                        "(0 Hz)");
+            std::printf(" [!] Conecte CLKOUT (pin 3 del MCP2515) al GPIO %d para\n",
+                        AUTOTEST_CLKOUT_GPIO);
+            std::printf("     medir el cristal (con divisor 5V->3.3V si el modulo\n");
+            std::printf("     es de 5V; nunca 5V directos a un GPIO de la Pi).\n");
+            std::printf("     Sin senal tambien puede indicar cristal o alimentacion\n");
+            std::printf("     defectuosos, o escrituras que no persisten (chip muerto).\n");
+        } else {
+            char xtra[96];
+            std::snprintf(xtra, sizeof(xtra),
+                          "(CLKOUT=%.2f MHz -> cristal %lu MHz)",
+                          f / 1e6, (unsigned long)(xtal / 1000000UL));
+            std::printf(" [OK] %-42s %s\n", "Deteccion de cristal (8 vs 16 MHz)",
+                        xtra);
+            if (xtal != MCP2515_OSC_HZ) {
+                std::printf(" [!] ATENCION: el modulo tiene cristal de %lu MHz pero el\n",
+                            (unsigned long)(xtal / 1000000UL));
+                std::printf("     codigo compila con MCP2515_OSC_HZ=%lu MHz\n",
+                            (unsigned long)(MCP2515_OSC_HZ / 1000000UL));
+                std::printf("     (include/mcp2515.h). Con ese desajuste el bus CAN\n");
+                std::printf("     queda a la mitad del bitrate (250 kbps en vez de\n");
+                std::printf("     500 kbps). Corrija el valor y recompile.\n");
+            }
+        }
+    }
 
     // 2) Escritura / lectura de registros R/W (buffers TX)
     writeReg(REG_TXB0SIDH, 0x5A);
