@@ -54,8 +54,16 @@ public:
 
     // Inicializa bcm2835, el SPI y el MCP2515 (modo normal, acepta todo).
     bool begin();
-    // Cierra SPI y bcm2835.
+    // Cierra SPI y bcm2835 (solo si esta instancia los inicializó).
     void end();
+
+    // Configura esta instancia sobre un bcm2835 ya inicializado (p. ej.
+    // dentro del emulador): NO llama bcm2835_init/spi_begin/close, por lo
+    // que un fallo aquí no rompe las demás instancias. Tras usarlo, liberar
+    // con endLight() (no con end()).
+    bool beginExisting();
+    // Marca la instancia como no inicializada sin cerrar bcm2835 (global).
+    void endLight();
 
     // Cambia el modo de operación (útil para autotests del módulo).
     bool setLoopbackMode();   // TX/RX interno, sin salir al bus
@@ -90,6 +98,9 @@ private:
     bool     setMode(uint8_t reqop);
     bool     setBitTiming(uint32_t oscHz, uint32_t baud);
     void     spiTransfer(uint8_t* buf, size_t len) const;
+    // Configuración común del chip (SPI, GPIO INT, reset, registros).
+    // No toca la inicialización global de bcm2835.
+    bool     configure();
 
     uint8_t cs_;        // chip select de esta instancia
     uint8_t intPin_;    // GPIO de INT de esta instancia

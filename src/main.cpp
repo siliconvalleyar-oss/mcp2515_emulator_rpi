@@ -222,9 +222,10 @@ static void handleAutotest() {
     g_canPaused = true;
 
     // Ejecuta las tres pruebas (SPI, loopback y bus). El test SPI hace RESET
-    // del módulo, así que se reinicializa el MCP2515 al terminar.
+    // del módulo, así que se reconfigura el MCP2515 al terminar (sin tocar la
+    // inicialización global de bcm2835, que sigue siendo del emulador).
     const bool ok = autotestRun(can, false);
-    if (!can.begin())
+    if (!can.beginExisting())
         console.println(" AVISO: falló la reinicialización del MCP2515 tras el autotest.");
 
     g_canPaused = false;

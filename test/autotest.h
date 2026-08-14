@@ -23,7 +23,9 @@ bool autotestLoopback(MCP2515& can);
 
 // Verifica la comunicación CAN entre dos módulos (crea sus propias
 // instancias: CE0 -> módulo A, CE1 -> módulo B).
-bool autotestBus();
+// Si ownsBcm2835 es false (emulador), usa beginExisting()/endLight() para
+// no cerrar bcm2835 globalmente y no romper las demás instancias.
+bool autotestBus(bool ownsBcm2835 = true);
 
 // Ejecuta las tres pruebas en orden; devuelve true si todas pasan.
 bool autotestRun(MCP2515& can, bool ownsBcm2835);

@@ -198,6 +198,31 @@ bool MCP2515::begin() {
         return false;
     }
 
+    if (!configure()) {
+        bcm2835_spi_end();
+        bcm2835_close();
+        return false;
+    }
+
+    initialized = true;
+    return true;
+}
+
+// bcm2835 ya está inicializado (p. ej. por el emulador): configura esta
+// instancia SIN llamar bcm2835_init/spi_begin/close. Un fallo aquí no
+// desmapea la memoria que otras instancias (p. ej. el emulador) usan.
+bool MCP2515::beginExisting() {
+    std::lock_guard<std::mutex> lk(spiMtx);
+    if (!configure())
+        return false;
+    initialized = true;
+    return true;
+}
+
+// Configuración común: SPI para este CS, GPIO de INT, reset y registros.
+// NO toca la inicialización global de bcm2835 (eso es responsabilidad de
+// begin()/end() o del proceso que ya la haya hecho).
+bool MCP2515::configure() {
     // SPI0 a ~7.8 MHz (divisor 32 del reloj de 250 MHz), modo 0, MSB primero.
     bcm2835_spi_setBitOrder(BCM2835_SPI_BIT_ORDER_MSBFIRST);
     bcm2835_spi_setDataMode(BCM2835_SPI_MODE0);
@@ -212,28 +237,21 @@ bool MCP2515::begin() {
     bcm2835_delay(10);
 
     // 0xFF = el MCP2515 no responde por SPI (cableado/CS/voltaje).
-    if (readRegister(reg::CANSTAT) == 0xFF) {
-        bcm2835_spi_end();
-        bcm2835_close();
+    if (readRegister(reg::CANSTAT) == 0xFF)
         return false;
-    }
 
-    if (!setMode(bits::REQOP_CONFIG)) {
-        bcm2835_spi_end();
-        bcm2835_close();
+    if (!setMode(bits::REQOP_CONFIG))
         return false;
-    }
     if (!setBitTiming(MCP2515_OSC_HZ, CAN_BAUDRATE)) {
         std::fprintf(stderr,
                      "MCP2515: combinación oscilador/baudios no soportada "
                      "(osc=%lu, baud=%lu)\n",
                      (unsigned long)MCP2515_OSC_HZ, (unsigned long)CAN_BAUDRATE);
-        bcm2835_spi_end();
-        bcm2835_close();
         return false;
     }
 
     // Recepción: aceptar todos los mensajes; si RXB0 se llena, rebota a RXB1.
+    // Re-habilita interrupciones RX (el RESET del test SPI las deshabilita).
     writeRegister(reg::RXB0CTRL, bits::RXB0CTRL_RXM_ALL | bits::RXB0CTRL_BUKT);
     writeRegister(reg::RXB1CTRL, bits::RXB0CTRL_RXM_ALL);
     writeRegister(reg::CANINTE, bits::CANINTE_RX0IE | bits::CANINTE_RX1IE);
@@ -241,13 +259,9 @@ bool MCP2515::begin() {
     bitModify(reg::EFLG, bits::EFLG_RX0OVR | bits::EFLG_RX1OVR, 0x00);
 
     // Modo normal con one-shot: evita reintentos infinitos si no hay otro nodo.
-    if (!setMode(bits::REQOP_NORMAL | bits::CANCTRL_OSM)) {
-        bcm2835_spi_end();
-        bcm2835_close();
+    if (!setMode(bits::REQOP_NORMAL | bits::CANCTRL_OSM))
         return false;
-    }
 
-    initialized = true;
     return true;
 }
 
@@ -258,6 +272,11 @@ void MCP2515::end() {
         bcm2835_close();
         initialized = false;
     }
+}
+
+void MCP2515::endLight() {
+    std::lock_guard<std::mutex> lk(spiMtx);
+    initialized = false;
 }
 
 bool MCP2515::setLoopbackMode() {

@@ -300,6 +300,14 @@ Si falla solo la comprobación de INT de un nodo, el bus funciona igual:
 revise el cableado de ese GPIO→INT. Si fallan las tramas, revise CANH/CANL,
 la terminación de 120 Ω y que ambos módulos usen el mismo cristal/baudios.
 
+> **Sin el segundo módulo (caso habitual en un banco con un solo MCP2515):**
+> la prueba de bus termina con el mensaje `ERROR: no se pudo inicializar el
+> módulo B (CE1)` y el autotest marca `Bus: FALLO`, pero **el emulador sigue
+> funcionando** (el tráfico CAN se reanuda y los PIDs responden). Dentro del
+> emulador las pruebas reutilizan la inicialización de bcm2835 existente
+> (`beginExisting()`/`endLight()`), por lo que un módulo ausente en CE1 ya no
+> puede cerrar la librería globalmente y provocar un segfault.
+
 **TEC/REC (contadores de error del MCP2515):** `TEC` cuenta los errores de
 *transmisión* (p. ej. tramas sin ACK por falta de terminación, otro nodo
 apagado o bitrate incorrecto) y `REC` los de *recepción*. `EFLG` agrupa las

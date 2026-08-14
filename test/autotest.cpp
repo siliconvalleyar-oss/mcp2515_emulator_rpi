@@ -75,10 +75,12 @@ void loopTxRx(int& fails, MCP2515& can, uint16_t id, uint8_t dlc,
 
     const bool intOk = waitInterrupt(can, 300);
     result(fails, "  INT (GPIO25) se activo al recibir", intOk, "");
-    if (!intOk) return;
 
+    // Leer la trama aunque INT no se haya activado (polling del buffer RX):
+    // así el dato se verifica y el buffer no queda lleno (evita RX0OVR en la
+    // siguiente trama cuando el pin INT no está cableado o configurado).
     CanFrame rx;
-    const bool rxOk = can.receiveMessage(rx);
+    const bool rxOk = waitRx(can, rx, 500);
     const bool dataOk = rxOk && rx.id == id && rx.dlc == dlc &&
                         std::memcmp(rx.data, data, dlc) == 0;
     char extra[64];
@@ -336,7 +338,7 @@ bool autotestLoopback(MCP2515& can) {
 // ---------------------------------------------------------------------------
 //  autotestBus
 // ---------------------------------------------------------------------------
-bool autotestBus() {
+bool autotestBus(bool ownsBcm2835) {
     const uint8_t NODE_A_CS = BCM2835_SPI_CS0;
     const uint8_t NODE_A_INT = 25;
     const uint8_t NODE_B_CS = BCM2835_SPI_CS1;
@@ -349,16 +351,20 @@ bool autotestBus() {
     std::printf(" CANH_A<->CANH_B  CANL_A<->CANL_B  (120 ohmios por extremo)\n");
     std::printf("--------------------------------------------------------------\n");
 
+    // bcm2835 ya iniciado (emulador): usar beginExisting/endLight para no
+    // cerrar la librería global y no romper las demás instancias (segfault).
     MCP2515 nodeA(NODE_A_CS, NODE_A_INT);
     MCP2515 nodeB(NODE_B_CS, NODE_B_INT);
 
-    if (!nodeA.begin()) {
+    const bool aOk = ownsBcm2835 ? nodeA.begin() : nodeA.beginExisting();
+    if (!aOk) {
         std::printf("\n ERROR: no se pudo inicializar el modulo A (CE0).\n");
         std::printf(" Revise CE0->CS, alimentacion y que CE0 no este compartido.\n");
         return false;
     }
-    if (!nodeB.begin()) {
-        nodeA.end();
+    const bool bOk = ownsBcm2835 ? nodeB.begin() : nodeB.beginExisting();
+    if (!bOk) {
+        if (ownsBcm2835) nodeA.end(); else nodeA.endLight();
         std::printf("\n ERROR: no se pudo inicializar el modulo B (CE1).\n");
         std::printf(" Revise CE1->CS y la alimentacion del modulo B.\n");
         std::printf(" (La prueba de bus requiere un segundo modulo MCP2515.)\n");
@@ -497,8 +503,13 @@ bool autotestBus() {
     reportCanErrors(nodeA, "Errores CAN nodo A (TEC/REC/EFLG)");
     reportCanErrors(nodeB, "Errores CAN nodo B (TEC/REC/EFLG)");
 
-    nodeA.end();
-    nodeB.end();
+    if (ownsBcm2835) {
+        nodeA.end();
+        nodeB.end();
+    } else {
+        nodeA.endLight();
+        nodeB.endLight();
+    }
 
     std::printf("--------------------------------------------------------------\n");
     if (fails == 0) {
@@ -516,8 +527,16 @@ bool autotestBus() {
 bool autotestRun(MCP2515& can, bool ownsBcm2835) {
     std::printf("\n========== AUTOTEST DE COMUNICACIÓN ==========\n");
     const bool spi = autotestSpi(ownsBcm2835);
+
+    // El test SPI hace RESET del MCP2515, lo que deshabilita CANINTE y deja
+    // el chip en modo config. Reconfigurar antes del loopback para que la
+    // interrupción RX se vuelva a habilitar (sin esto el INT nunca se activa
+    // y el buffer RX se llena -> RX0OVR).
+    if (!can.beginExisting())
+        std::printf(" AVISO: falló la reconfiguración del MCP2515 tras el test SPI.\n");
+
     const bool loop = autotestLoopback(can);
-    const bool bus = autotestBus();
+    const bool bus = autotestBus(ownsBcm2835);
 
     std::printf("\n========== RESUMEN AUTOTEST ==========\n");
     std::printf(" SPI      : %s\n", spi ? "OK" : "FALLO");

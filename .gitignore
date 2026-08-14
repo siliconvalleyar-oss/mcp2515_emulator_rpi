@@ -40,3 +40,7 @@ compile_commands.json
 .env
 .env.*
 __pycache__/
+
+tmp/
+
+.mock/
