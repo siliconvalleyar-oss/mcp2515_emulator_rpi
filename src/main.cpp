@@ -231,15 +231,18 @@ static void monitorView() {
         // ANSI) y los valores cambian en su misma posición.
         std::ostringstream os;
         os << "\033[H";
-        os << "===========================================================\n";
-        os << " MONITOR EN VIVO DE LA ECU   (v" << APP_VERSION << ")\n";
-        os << "===========================================================\n";
+        // \033[K al final de cada línea borra cualquier resto de un redibujo
+        // anterior más largo (p. ej. el sufijo "(simulación detenida)").
+        os << "===========================================================\033[K\n";
+        os << " MONITOR EN VIVO DE LA ECU   (v" << APP_VERSION << ")\033[K\n";
+        os << "===========================================================\033[K\n";
         {
             std::lock_guard<std::mutex> lk(veh.mtx);
             os << " Motor: "
                << (veh.engineOn() ? "ENCENDIDO" : "APAGADO")
                << "   Perfil: " << sim.profileName()
-               << (sim.running() ? "" : " (simulación detenida)") << "\n";
+               << (sim.running() ? "" : " (simulación detenida)")
+               << "\033[K\n";
             for (const auto& p : veh.params()) {
                 const double v = veh.value(p.key);
                 const bool a = veh.isAuto(p.key);
@@ -250,12 +253,12 @@ static void monitorView() {
                     os << std::fixed << std::setprecision(1)
                        << std::setw(10) << v;
                 os << " " << p.unidad
-                   << "  [" << (a ? "AUTO" : "FIJO") << "]\n";
+                   << "  [" << (a ? "AUTO" : "FIJO") << "]\033[K\n";
             }
         }
-        os << "===========================================================\n";
-        os << " Pulse 'q' para volver al menú    (los valores se actualizan\n";
-        os << " en vivo cada ~250 ms, sin parpadear)\n";
+        os << "===========================================================\033[K\n";
+        os << " Pulse 'q' para volver al menú    (los valores se actualizan\033[K\n";
+        os << " en vivo cada ~250 ms, sin parpadear)\033[K\n";
         console.print(os.str());
 
         // Esperar entrada con timeout para redibujar periódicamente.
