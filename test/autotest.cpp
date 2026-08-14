@@ -174,6 +174,90 @@ void reportCanErrors(MCP2515& can, const char* nodeName) {
     }
 }
 
+// ---------------------------------------------------------------------------
+//  Sonda del pin RESET del MCP2515 (pin 11) en AUTOTEST_RESET_GPIO.
+//  Devuelve:
+//    1  -> RESET activamente en ALTO (el módulo lo mantiene en alto)
+//    0  -> RESET activamente en BAJO  -> chip EN RESET
+//   -1  -> flotando / no cableado (no se puede concluir)
+//  La detección de flotado usa los pull-up/down de la Pi: si el pin no está
+//  cableado o el módulo no lo maneja, el nivel cambia según el pull.
+// ---------------------------------------------------------------------------
+int probeResetPin() {
+    bcm2835_gpio_fsel(AUTOTEST_RESET_GPIO, BCM2835_GPIO_FSEL_INPT);
+    bcm2835_gpio_set_pud(AUTOTEST_RESET_GPIO, BCM2835_GPIO_PUD_OFF);
+    bcm2835_delay(2);
+
+    // Con pull-down: si el módulo mantiene RESET en alto, sigue en alto.
+    bcm2835_gpio_set_pud(AUTOTEST_RESET_GPIO, BCM2835_GPIO_PUD_DOWN);
+    bcm2835_delay(2);
+    const int withDown = bcm2835_gpio_lev(AUTOTEST_RESET_GPIO);
+
+    // Con pull-up: si el módulo mantiene RESET en bajo, sigue en bajo.
+    bcm2835_gpio_set_pud(AUTOTEST_RESET_GPIO, BCM2835_GPIO_PUD_UP);
+    bcm2835_delay(2);
+    const int withUp = bcm2835_gpio_lev(AUTOTEST_RESET_GPIO);
+
+    bcm2835_gpio_set_pud(AUTOTEST_RESET_GPIO, BCM2835_GPIO_PUD_OFF);
+
+    if (withDown == HIGH) return 1;    // lo gana el nivel alto del módulo
+    if (withUp == LOW)    return 0;    // lo gana el nivel bajo del módulo
+    return -1;                         // flotando / no cableado
+}
+
+// Imprime el diagnóstico del fallo del enlace SPI, distinguiendo:
+//   - chip ausente / no responde por SPI (lectura 0xFF)
+//   - chip sin alimentación o en reset (patrón 0x00, escrituras que no
+//     persisten) — resuelto con la sonda opcional del pin RESET y CLKOUT.
+// clkoutHz: frecuencia medida de CLKOUT; pasar -1 si no se midió.
+void printFailureDiagnosis(uint8_t canstat, double clkoutHz) {
+    std::printf("--------------------------------------------------------------\n");
+    std::printf(" DIAGNOSTICO DEL FALLO (CANSTAT=0x%02X tras reset)\n", canstat);
+
+    if (canstat == 0xFF) {
+        std::printf(" El chip NO responde por SPI (lectura 0xFF).\n");
+        std::printf(" Revise: CE0->CS, MOSI->SI, SCLK->SCK, alimentacion VCC/GND\n");
+        std::printf(" y que no haya otro dispositivo ocupando CE0.\n");
+    } else if (canstat == 0x80) {
+        std::printf(" El reset SI funciona (CANSTAT=0x80) pero las escrituras no\n");
+        std::printf(" persisten: revise los niveles de MISO (3.3V/5V), la soldadura\n");
+        std::printf(" del modulo o pruebe con otro MCP2515.\n");
+    } else {
+        std::printf(" Patron 0x00: el chip no procesa (sin alimentacion, en reset\n");
+        std::printf(" o sin oscilador). Causas en orden de probabilidad:\n");
+        std::printf("   1) Modulo sin alimentacion (VCC 5V/GND) o MCP2515 danado.\n");
+        std::printf("   2) Pin RESET del MCP2515 a bajo o flotando.\n");
+        std::printf("   3) Cristal OSC1/OSC2 defectuoso o sin oscilar.\n");
+    }
+
+    // Sonda RESET (opcional): distingue "en reset" de "sin alimentacion".
+    const int rst = probeResetPin();
+    std::printf(" [%s] %-42s\n", rst == 1 ? "OK" : (rst == 0 ? "XX" : "--"),
+                "Pin RESET (puente opcional)");
+    if (rst == 1) {
+        std::printf("     RESET en ALTO: correcto. Si el chip sigue sin responder,\n");
+        std::printf("     mida VCC/GND (5V) con multimetro o pruebe otro modulo.\n");
+    } else if (rst == 0) {
+        std::printf("     RESET en BAJO: el chip esta EN RESET. Conecte el pin\n");
+        std::printf("     RESET (11) a 3,3V o VCC (con pull-up de 10k) y repita.\n");
+    } else {
+        std::printf("     RESET flotando o sin puente: conecte RESET (pin 11) al\n");
+        std::printf("     GPIO %d (con divisor 5V->3.3V si el modulo es de 5V)\n",
+                    AUTOTEST_RESET_GPIO);
+        std::printf("     para distinguir 'en reset' de 'sin alimentacion'.\n");
+    }
+
+    // Oscilador: solo si se midió CLKOUT (detección de cristal ya ejecutada).
+    if (clkoutHz >= 0.0) {
+        std::printf(" [%s] %-42s\n", clkoutHz > 0.0 ? "OK" : "--",
+                    "Oscilador (CLKOUT)");
+        if (clkoutHz <= 0.0) {
+            std::printf("     CLKOUT a 0 Hz: el oscilador no arranca. Con RESET OK\n");
+            std::printf("     y 5V presentes, el cristal o el MCP2515 estan mal.\n");
+        }
+    }
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -277,9 +361,9 @@ bool autotestSpi(bool ownsBcm2835) {
            extra);
 
     if (canstat == 0xFF) {
-        std::printf("\n El MCP2515 NO responde por SPI (lectura 0xFF).\n");
-        std::printf(" Revise: alimentacion VCC/GND, CE0->CS, MOSI->SI,\n");
-        std::printf("         SCLK->SCK y que no haya otro chip en CE0.\n");
+        // Chip ausente / no responde: diagnóstico con la sonda RESET antes
+        // de cerrar bcm2835 (usa GPIO).
+        printFailureDiagnosis(canstat, -1.0);
         if (ownsBcm2835) {
             bcm2835_spi_end();
             bcm2835_close();
@@ -299,10 +383,12 @@ bool autotestSpi(bool ownsBcm2835) {
 
     // 1b) Detección del cristal (8 vs 16 MHz). Informativo: mide CLKOUT
     //     (pin 3) en AUTOTEST_CLKOUT_GPIO y avisa si no coincide con
-    //     MCP2515_OSC_HZ (include/mcp2515.h).
+    //     MCP2515_OSC_HZ (include/mcp2515.h). El valor medido también lo
+    //     usa el diagnóstico de fallo (¿oscila el cristal?).
+    double clkoutHz = 0.0;
     {
-        const double f = measureClkoutFreq();
-        const uint32_t xtal = detectCrystalHz(f);
+        clkoutHz = measureClkoutFreq();
+        const uint32_t xtal = detectCrystalHz(clkoutHz);
         if (xtal == 0) {
             std::printf(" [--] %-42s %s\n", "Cristal: CLKOUT no detectado",
                         "(0 Hz)");
@@ -316,7 +402,7 @@ bool autotestSpi(bool ownsBcm2835) {
             char xtra[96];
             std::snprintf(xtra, sizeof(xtra),
                           "(CLKOUT=%.2f MHz -> cristal %lu MHz)",
-                          f / 1e6, (unsigned long)(xtal / 1000000UL));
+                          clkoutHz / 1e6, (unsigned long)(xtal / 1000000UL));
             std::printf(" [OK] %-42s %s\n", "Deteccion de cristal (8 vs 16 MHz)",
                         xtra);
             if (xtal != MCP2515_OSC_HZ) {
@@ -377,16 +463,31 @@ bool autotestSpi(bool ownsBcm2835) {
     if (spd3 < 1.0 || spd8 < 1.0 || spd16 < 1.0)
         warn("Throughput efectivo muy bajo (<1 Mbps): revise cableado/velocidad SPI");
 
+    std::printf("--------------------------------------------------------------\n");
+    if (fails == 0) {
+        if (ownsBcm2835) {
+            bcm2835_spi_end();
+            bcm2835_close();
+        }
+        std::printf(" RESULTADO: SPI OK - el enlace MCP2515 <-> Raspberry Pi funciona.\n");
+        return true;
+    }
+
+    // Fallo a nivel de chip (reset/RW/bit timing): diagnóstico que distingue
+    // "sin alimentación" de "en reset" (sonda RESET opcional + CLKOUT).
+    // Se ejecuta antes de cerrar bcm2835 (usa GPIO). Un fallo solo de INT no
+    // dispara este diagnóstico (el chip funciona; es el cableado de GPIO25).
+    const bool chipLevelFails =
+        canstat != 0x80 || !rwOk || !bmOk || !cnfOk || !rxbOk;
+    if (chipLevelFails)
+        printFailureDiagnosis(canstat, clkoutHz);
+
     if (ownsBcm2835) {
         bcm2835_spi_end();
         bcm2835_close();
     }
 
     std::printf("--------------------------------------------------------------\n");
-    if (fails == 0) {
-        std::printf(" RESULTADO: SPI OK - el enlace MCP2515 <-> Raspberry Pi funciona.\n");
-        return true;
-    }
     std::printf(" RESULTADO: %d comprobacion(es) FALLARON.\n", fails);
     std::printf(" Si solo fallan las de INT, revise la conexion GPIO25->INT.\n");
     return false;

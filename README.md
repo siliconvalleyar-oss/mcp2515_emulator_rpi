@@ -295,12 +295,40 @@ falla. El test SPI lo detecta automáticamente:
 
 - **`CANSTAT = 0xFF` / sin respuesta** → alimentación (VCC/GND), cableado
   CE0→CS / MOSI→SI / SCLK→SCK, o hay otro dispositivo ocupando CE0.
+- **Patrón `0x00`** (CANSTAT=0x00 y escrituras que no persisten) → el chip
+  no procesa: **sin alimentación, en reset o sin oscilador**. El test imprime
+  un diagnóstico (ver abajo) que ayuda a distinguir las causas.
 - **Fallan escritura/lectura** → MISO/SO o MOSI/SI cruzados, o niveles de
   voltaje (módulos a 5 V, ver sección 1).
 - **Solo falla la comprobación de INT** → la conexión GPIO25→INT (o su
-  pull-up en Pi 4, ver sección 1). El resto del enlace sigue siendo válido.
+  pull-up en Pi 4, ver sección 1). El resto del enlace sigue siendo válido
+  (este fallo no dispara el diagnóstico de chip).
 - **Falla el loopback pero el SPI pasa** → problema del MCP2515 (cristal,
   módulo defectuoso) o de la configuración de bit timing.
+
+#### Diagnóstico: "chip sin alimentación" vs "chip en reset"
+
+Cuando falla el enlace a nivel de chip (reset, registros o bit timing), el
+test imprime un bloque `DIAGNOSTICO DEL FALLO` con la clasificación del
+patrón y dos sondas:
+
+- **Sonda RESET (opcional, 1 puente):** conecte el pin **RESET (pin 11) del
+  MCP2515 → GPIO27** (constante `AUTOTEST_RESET_GPIO` en `test/autotest.h`;
+  con divisor 5 V→3,3 V si el módulo es de 5 V). El test lee el pin con
+  pull-down y pull-up para detectar si está flotando, y concluye:
+  - **RESET en bajo** → `[XX]` **el chip está EN RESET**: conecte RESET a
+    3,3 V o VCC (con pull-up de 10 kΩ) y repita.
+  - **RESET en alto** → `[OK]` el reset está bien: si el chip sigue sin
+    responder, mida **VCC/GND (5 V)** con multímetro o pruebe otro módulo.
+  - **Flotando / sin puente** → `[--]` no se puede concluir: haga el puente
+    o mida RESET a mano (un RESET flotante es un fallo típico de los
+    módulos baratos).
+- **Oscilador (CLKOUT):** si la detección de cristal dio `0 Hz` (oscilador
+  sin arrancar) y RESET está OK, el problema es el cristal OSC1/OSC2 o el
+  propio MCP2515 (módulo defectuoso o mala soldadura).
+
+La regla general: **`0x00` + RESET bajo → problema de reset**;
+**`0x00` + RESET alto → problema de alimentación/cristal/módulo**.
 
 ### Prueba de bus con dos módulos MCP2515 (`obj/test_bus`)
 

@@ -23,6 +23,14 @@
 #define AUTOTEST_CLKOUT_GPIO 26
 #endif
 
+// GPIO conectado al pin RESET (pin 11) del MCP2515, usado por el diagnóstico
+// de fallo para distinguir "chip sin alimentación" de "chip en reset".
+// OPCIONAL: haga un puente RESET -> este GPIO (con divisor 5V->3.3V si el
+// módulo es de 5V). Sin el puente, el diagnóstico indica cómo medirlo a mano.
+#ifndef AUTOTEST_RESET_GPIO
+#define AUTOTEST_RESET_GPIO 27
+#endif
+
 // Mide la frecuencia de CLKOUT (Fosc/8, CLKPRE=11) en AUTOTEST_CLKOUT_GPIO
 // durante ~200 ms. Requiere bcm2835 inicializado y el MCP2515 respondiendo
 // por SPI. Devuelve Hz (0 si no hay señal en el pin).
