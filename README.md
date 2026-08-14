@@ -131,10 +131,77 @@ OK
 | `ATSP0`/`ATSPn` | Protocolo automático / específico (solo funciona físicamente el 6) |
 | `ATDP`, `ATDPN` | Describe el protocolo (`A6`) |
 | `ATRV` | Voltaje de batería, p. ej. `14.2V` |
-| `ATSHxxxx`, `ATCRAxxxx` | Fijar ID de petición / respuesta (11 bits) |
+| `ATSHxxxx`, `ATCRAxxxx` | Fijar ID de petición / respuesta (3 o 6 dígitos hex, 11/29 bits) |
 | `ATD` | Valores por defecto |
+| `ATFCSH`, `ATFCSM`, `ATFCSD` | Cabecera / modo / datos de Flow Control CAN (init de escáneres) |
+| `ATCSM0/1`, `ATMA`, `ATCEA0/1`, `ATAL0/1`, `ATBD0/1`, `ATBRT*`, `ATWM*`, `ATIFR0/1`, `ATDM1`, `ATKW`, `ATMT`, `ATPPS` | Aceptados por compatibilidad con escáneres profesionales |
 | `ATR0/1`, `ATST`, `ATAL`, `ATAR`, `ATBI`, `ATBD`, `ATCAF`, `ATCFC`, `ATCM`, `ATCEA`, `ATTP`, `ATIGN`, `ATWM`, `ATAT` | Aceptados por compatibilidad |
 | desconocido | `?` |
+
+> El eco está encendido por defecto (`ATE1`), como un ELM327 real; la consola
+> del menú (opción 6) puede apagarlo con `ATE0`.
+
+## 6. Modos y PIDs OBD2 soportados
+
+**Modos:** `01` (datos actuales), `02` (freeze frame, simplificado), `03`
+(DTCs confirmados — por defecto `P0301`, `P0420`), `04` (borrar DTCs),
+`06` (monitores OBD en servicio), `07` y `0A` (DTCs pendientes/permanentes),
+`08` (control de sistemas: negativa), `09` (VIN, calibración, nombre de
+ECU — con ISO-TP multi-frame).
+
+**Modo 01 (y 02):**
+
+| PID | Parámetro | Fórmula |
+|---|---|---|
+| 00, 20, 40, 60 | PIDs soportados | máscara de bits |
+| 01 | Estado de monitores + MIL | bit 7 = MIL, bits 0-6 = nº DTCs |
+| 03 | Sistema de combustible | lazo cerrado/abierto |
+| 04 | Carga calculada | A = %×255/100 |
+| 05 | Temp. refrigerante | A = °C + 40 |
+| 06 | Fuel trim corto (STFT1) | A = 128 + %×128/100 |
+| 07 | Fuel trim largo (LTFT1) | A = 128 + %×128/100 |
+| 0B | Presión MAP | A = kPa |
+| 0C | RPM | A = (RPM/4) en 2 bytes |
+| 0D | Velocidad | A = km/h |
+| 0E | Avance de encendido | A = ° + 64 |
+| 0F | Temp. de admisión (IAT) | A = °C + 40 |
+| 10 | Flujo MAF | A = g/s × 100 (2 bytes) |
+| 11 | Posición mariposa | A = %×255/100 |
+| 13 | Sonda O2 (B1S1) | A = V×200 |
+| 1C | Norma OBD | 0x06 (ISO 15765-4 CAN) |
+| 1F | Tiempo motor encendido | 2 bytes (s) |
+| 21 | Distancia recorrida | 4 bytes (km) |
+| 2E | Purga EVAP (solenoide) | A = %×255/100 |
+| 2F | Nivel de combustible | A = %×255/100 |
+| 31 | Dist. desde borrado DTC | 4 bytes (km) |
+| 33 | Presión barométrica (BARO) | A = kPa |
+| 42 | Voltaje de batería | A = V/0.8 |
+| 45 | Mariposa relativa | % |
+| 46 | Temp. ambiente | A = °C + 40 |
+| 49 | Posición del pedal | % |
+| 4C | Mariposa comandada | % |
+| **4E** | **Marcha (PID personalizado)** | **0 = N, 1-5 = marchas, 6 = R** |
+| 5C | Temp. de aceite | A = °C + 40 |
+
+**Modo 06 (monitores):** `46 <TID> <2B> <2B valor> <2B máx> <2B mín>` con
+TIDs 01 (misfire), 02 (sistema combustible), 41 (catalizador), 61 (EVAP) y
+91 (sonda O2), con valores plausibles dentro de rango.
+
+**Modo 09:** `00` (soportados, con conteo), `02` (VIN
+`9BGKL48T0HB130763`), `04` (calibraciones `1505708` y `52124404`, con
+conteo), `0A` (nombre de ECU `GM PRISMA 1.4`).
+
+> El PID `0x4E` no es estándar OBD2: es un PID personalizado del emulador para
+> leer la marcha. Las apps estándar lo ignorarán; se usa con herramientas que
+> permiten PIDs personalizados.
+
+> **Compatibilidad con escáneres de diagnóstico:** el emulador acepta
+> peticiones multi-PID (2-6 PIDs por trama), responde desde `0x7E9` a
+> peticiones físicas a `0x7E0` (y desde `0x7E8` a `0x7DF`), y espera el
+> Flow Control del escáner venga de donde venga (p. ej. `0x7DF`), de modo que
+> las respuestas multi-frame (VIN/CALID/nombre ECU) llegan completas. Al
+> conectar un escáner OBD-II (ELM327 u otro), el arranque típico
+> (`ATZ ATE0 ATSP6 ATFCSH... 0100 0902`) responde OK.
 
 ## 6. Modos y PIDs OBD2 soportados
 

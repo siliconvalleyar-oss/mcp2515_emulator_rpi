@@ -53,9 +53,11 @@ static void canThreadFunc() {
         while (can.receiveMessage(f)) {
             if (f.id == 0x7DF || f.id == 0x7E0)
                 elm->handleCanRequest(f);
-            else if (f.id == 0x7E8)
+            else if (f.id == 0x7E8 || f.id == 0x7E9)
                 elm->handleCanResponse(f);
         }
+        // Tramas interceptadas durante respuestas multi-frame (no-FC).
+        elm->drainPending();
         if (!intAsserted)
             bcm2835_delay(2);   // sin tráfico pendiente: pausa breve
     }

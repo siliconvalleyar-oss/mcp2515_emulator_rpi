@@ -37,6 +37,11 @@ Vehicle::Vehicle() {
         { "maf",                 "Flujo MAF",              "g/s",    0, 655,       1 },
         { "map",                 "Presión MAP",            "kPa",    0, 255,       1 },
         { "sonda_o2",            "Sonda O2",               "V",      0, 1.275,  0.01 },
+        { "stft1",               "Fuel trim corto (B1)",   "%",   -100, 100,     0.1 },
+        { "ltft1",               "Fuel trim largo (B1)",   "%",   -100, 100,     0.1 },
+        { "evap_purge",          "Purga EVAP",             "%",      0, 100,       1 },
+        { "avance_encendido",    "Avance de encendido",    "°",    -64,  64,     0.5 },
+        { "baro",                "Presión barométrica",    "kPa",    50, 110,       1 },
         { "nivel_combustible",   "Nivel de combustible",   "%",      0, 100,       1 },
         { "distancia",           "Odómetro",               "km",     0, 1000000,   1 },
         { "tiempo_motor",        "Tiempo motor encendido", "s",      0, 1000000,   1 },
@@ -58,6 +63,11 @@ Vehicle::Vehicle() {
     values["maf"] = 0.0;
     values["map"] = 101.3;
     values["sonda_o2"] = 0.45;
+    values["stft1"] = 0.0;
+    values["ltft1"] = 0.0;
+    values["evap_purge"] = 0.0;
+    values["avance_encendido"] = 8.0;
+    values["baro"] = 102.0;
     values["nivel_combustible"] = 70.0;
     values["distancia"] = 12345.6;
     values["tiempo_motor"] = 0.0;
@@ -160,6 +170,10 @@ void Simulator::tick(double dt) {
         approach("temp_aceite", amb, dt / 300.0);
         approach("temp_catalizador", amb, dt / 90.0);
         approach("marcha", 0.0, dt / 0.2);
+        veh->setValue("evap_purge",
+                      std::max(0.0, veh->value("evap_purge") - 5.0 * dt));
+        approach("stft1", 0.0, dt / 0.5);
+        approach("ltft1", 0.0, dt / 5.0);
         return;
     }
 
@@ -300,6 +314,38 @@ void Simulator::tick(double dt) {
     if (veh->isAuto("sonda_o2"))
         veh->setValue("sonda_o2",
                       clamp(0.45 + 0.38 * std::sin(tGlobal * 7.0), 0.10, 0.88));
+
+    // Fuel trims (calibración de mezcla): el corto corrige según la sonda O2,
+    // el largo integra lentamente la corrección sostenida.
+    if (veh->isAuto("stft1")) {
+        const double o2 = veh->value("sonda_o2");
+        veh->setValue("stft1",
+                      clamp((o2 - 0.45) * 200.0 + noise() * 2.0, -10.0, 10.0));
+    }
+    if (veh->isAuto("ltft1")) {
+        const double st = veh->value("stft1");
+        const double lt = veh->value("ltft1");
+        veh->setValue("ltft1",
+                      clamp(lt + (st * 0.8 - lt) * (dt / 45.0), -15.0, 15.0));
+    }
+
+    // Válvula solenoide de purga EVAP: activa en crucero, mínima en
+    // aceleración fuerte y 0 en ralentí / deceleración.
+    if (veh->isAuto("evap_purge")) {
+        double purge = 0.0;
+        if (phase == Phase::Cruise) purge = 25.0 + (spd / 240.0) * 35.0;
+        else if (accel > 0.5)       purge = 5.0;
+        veh->setValue("evap_purge", clamp(purge + noise() * 3.0, 0.0, 100.0));
+    }
+
+    // Avance de encendido: avanza con el régimen y se retrasa con la carga.
+    if (veh->isAuto("avance_encendido")) {
+        const double rpm = veh->value("rpm");
+        const double adv = 8.0 + (rpm / 800.0) * 6.0 - load * 0.10 + noise() * 1.0;
+        veh->setValue("avance_encendido", clamp(adv, 0.0, 45.0));
+    }
+    if (veh->isAuto("baro"))
+        veh->setValue("baro", 102.0 + noise() * 0.2);   // presión atmosférica
     if (veh->isAuto("temp_refrigerante")) {
         const double ect = veh->value("temp_refrigerante");
         veh->setValue("temp_refrigerante",
